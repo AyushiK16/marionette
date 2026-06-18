@@ -16,7 +16,7 @@ def load_data():
         reader = csv.reader(f)
         header = next(reader)
         for row in reader:
-            coords = [float(val) for val in row[:-1]]  # all columns except label
+            coords = [float(val) for val in row[:-1]]  
             label = row[-1]
             X.append(coords)
             y.append(label)

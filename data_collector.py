@@ -11,10 +11,9 @@ hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
 DATA_FILE = "gesture_data.csv"
 
 def collect_gesture(gesture_name, num_samples=50):
-    cap = cv2.VideoCapture(1)  # using your working camera index
+    cap = cv2.VideoCapture(1)  
     collected = 0
 
-    # create file with header if it doesn't exist yet
     file_exists = os.path.isfile(DATA_FILE)
     f = open(DATA_FILE, "a", newline="")
     writer = csv.writer(f)
