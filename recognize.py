@@ -1,97 +1,87 @@
-from data_collector import collect_gesture
-from config import AVAILABLE_ACTIONS, add_gesture_mapping, delete_gesture_mapping, load_config
-import os
+import cv2
+import mediapipe as mp
+import pickle
+import time
+from preprocessing import normalize_landmarks
+from spotify_controller import play_pause, next_track, previous_track, volume_up, volume_down
+from config import load_config
 
-DATA_FILE = "gesture_data.csv"
+MODEL_FILE = "gesture_model.pkl"
+CONFIDENCE_THRESHOLD = 0.7
+DEBOUNCE_SECONDS = 2
 
-def list_gestures():
-    if not os.path.isfile(DATA_FILE):
-        print("No gestures trained yet.")
-        return
+ACTION_FUNCTIONS = {
+    "play_pause": play_pause,
+    "next_track": next_track,
+    "previous_track": previous_track,
+    "volume_up": volume_up,
+    "volume_down": volume_down
+}
 
-    import csv
-    labels = set()
-    with open(DATA_FILE, "r") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            labels.add(row["label"])
+mp_hands = mp.solutions.hands
+mp_draw = mp.solutions.drawing_utils
+hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
 
-    if not labels:
-        print("No gestures trained yet.")
-    else:
-        config = load_config()
-        print("Trained gestures:")
-        for label in labels:
-            action = config.get(label, "no action mapped")
-            print(f"  - {label} → {action}")
+def load_model():
+    with open(MODEL_FILE, "rb") as f:
+        return pickle.load(f)
 
-def delete_gesture(gesture_name):
-    if not os.path.isfile(DATA_FILE):
-        print("No data file found.")
-        return
+def run_recognition():
+    model = load_model()
+    config = load_config()
+    cap = cv2.VideoCapture(1)
 
-    import csv
-    rows = []
-    with open(DATA_FILE, "r") as f:
-        reader = csv.reader(f)
-        header = next(reader)
-        for row in reader:
-            if row[-1] != gesture_name:
-                rows.append(row)
+    last_action_time = 0
+    last_gesture = None
 
-    with open(DATA_FILE, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(header)
-        writer.writerows(rows)
-
-    print(f"Deleted all samples for '{gesture_name}'")
-
-def main_menu():
-    while True:
-        print("\nMarionette CLI")
-        print("1. Train new gesture")
-        print("2. List gestures")
-        print("3. Delete gesture")
-        print("4. Run live recognition")
-        print("5. Exit")
-
-        choice = input("> ")
-
-        if choice == "1":
-            name = input("Gesture name: ")
-
-            print("\nAvailable actions:")
-            for i, action in enumerate(AVAILABLE_ACTIONS):
-                print(f"  {i+1}. {action}")
-
-            action_choice = input("Pick an action (1-5): ")
-            try:
-                action = AVAILABLE_ACTIONS[int(action_choice) - 1]
-            except (ValueError, IndexError):
-                print("Invalid choice, try again.")
-                continue
-
-            collect_gesture(name)
-            add_gesture_mapping(name, action)
-            print(f"Mapped '{name}' → {action}")
-
-        elif choice == "2":
-            list_gestures()
-
-        elif choice == "3":
-            name = input("Gesture name to delete: ")
-            delete_gesture(name)
-            delete_gesture_mapping(name)
-
-        elif choice == "4":
-            from recognize import run_recognition
-            run_recognition()
-
-        elif choice == "5":
+    while cap.isOpened():
+        ret, frame = cap.read()
+        if not ret:
             break
 
+        frame = cv2.flip(frame, 1)
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        result = hands.process(rgb)
+
+        label_text = "no hand"
+
+        if result.multi_hand_landmarks:
+            for hand_landmarks in result.multi_hand_landmarks:
+                mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+
+                normalized = normalize_landmarks(hand_landmarks.landmark)
+                probabilities = model.predict_proba([normalized])[0]
+                best_idx = probabilities.argmax()
+                confidence = probabilities[best_idx]
+                predicted_label = model.classes_[best_idx]
+
+                if confidence >= CONFIDENCE_THRESHOLD:
+                    label_text = f"{predicted_label} ({confidence*100:.0f}%)"
+                    current_time = time.time()
+
+                    if predicted_label != last_gesture:
+                        if current_time - last_action_time > DEBOUNCE_SECONDS:
+                            action_name = config.get(predicted_label)
+                            action_fn = ACTION_FUNCTIONS.get(action_name)
+                            if action_fn:
+                                action_fn()
+                            last_action_time = current_time
+                            last_gesture = predicted_label
+                else:
+                    label_text = f"unsure ({confidence*100:.0f}%)"
+                    last_gesture = None
         else:
-            print("Invalid choice")
+            last_gesture = None
+
+        cv2.putText(frame, label_text, (10, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+        cv2.imshow("Marionette V2", frame)
+
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
 
 if __name__ == "__main__":
-    main_menu()
+    run_recognition()
